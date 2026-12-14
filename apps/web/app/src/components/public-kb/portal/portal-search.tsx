@@ -54,6 +54,29 @@ function searchPlaceholder(askAiEnabled: boolean): string {
   return askAiEnabled ? "Search or ask AI" : "Search"
 }
 
+/**
+ * Split a snippet around the text the query matched, so the match can be
+ * emphasized. The whole phrase is tried first (any whitespace between words),
+ * then its individual words; one-letter words are ignored as noise.
+ */
+export function splitSearchMatches(
+  text: string,
+  query: string,
+): Array<{ text: string; match: boolean }> {
+  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const words = query.trim().split(/\s+/).filter((word) => word.length >= 2)
+  if (words.length === 0) return [{ text, match: false }]
+  const phrase = words.map(escape).join("\\s+")
+  const alternatives = Array.from(new Set([phrase, ...words.map(escape)]))
+    // Longest first, so the phrase wins over a word it contains.
+    .sort((a, b) => b.length - a.length)
+  // With one capture group, split() alternates plain text and matches.
+  return text
+    .split(new RegExp(`(${alternatives.join("|")})`, "gi"))
+    .map((part, index) => ({ text: part, match: index % 2 === 1 }))
+    .filter((part) => part.text.length > 0)
+}
+
 export function PortalSearch({
   slug,
   hrefBase,
@@ -441,7 +464,18 @@ function PortalSearchPopout({
                     )}
                     {hit.snippet && (
                       <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">
-                        {hit.snippet}
+                        {splitSearchMatches(hit.snippet, trimmed).map((part, j) =>
+                          part.match ? (
+                            <mark
+                              key={j}
+                              className="bg-transparent font-semibold text-foreground"
+                            >
+                              {part.text}
+                            </mark>
+                          ) : (
+                            part.text
+                          ),
+                        )}
                       </span>
                     )}
                   </span>
