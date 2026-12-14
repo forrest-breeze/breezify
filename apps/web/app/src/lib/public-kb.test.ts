@@ -22,6 +22,7 @@ import {
   isScopeProvided,
   normalizeScopeKey,
   portalScopeTargetsDeleted,
+  publicFolderBreadcrumb,
   searchPublic,
   searchPublicForQuestion,
   visibleDocFilter,
@@ -101,6 +102,7 @@ interface PublicDocRow {
   document_type: string
   /** The `readme_hidden:source_metadata->readme_hidden` select alias. */
   readme_hidden?: unknown
+  folder_id?: string | null
 }
 
 function publicDocsQuery(rows: PublicDocRow[]) {
@@ -1588,5 +1590,149 @@ describe("portalScopeTargetsDeleted", () => {
     expect(calls).toEqual([])
     mockTables({ folders: [], docs: [] }, { message: "boom" })
     await expect(portalScopeTargetsDeleted("ws-1", [FOLDER])).resolves.toBe(false)
+  })
+})
+
+describe("search result breadcrumbs", () => {
+  const FOLDERS = [
+    // "Docs" reads as a portal wrapper, so the portal hides it in favor of its children.
+    { id: "f-docs", name: "docs", display_name: "Docs", parent_folder_id: null },
+    { id: "f-payins", name: "payins", display_name: "Payins", parent_folder_id: "f-docs" },
+    { id: "f-subs", name: "subscriptions", display_name: null, parent_folder_id: "f-payins" },
+  ]
+
+  function folderSummary(row: (typeof FOLDERS)[number]) {
+    return {
+      id: row.id,
+      display_name: row.display_name ?? row.name,
+      kind: "user" as const,
+      parent_folder_id: row.parent_folder_id,
+      document_count: 1,
+      sort_order: null,
+      updated_at: "2026-12-01T00:00:00Z",
+    }
+  }
+
+  describe("publicFolderBreadcrumb", () => {
+    const taxonomy = {
+      topics: [],
+      rootFolders: [],
+      allFolders: FOLDERS.map(folderSummary),
+      promotedRootIds: ["f-docs"],
+    }
+
+    it("lists the path top-down and leaves out promoted wrapper roots", () => {
+      expect(publicFolderBreadcrumb(taxonomy, "f-subs")).toEqual(["Payins", "subscriptions"])
+      expect(publicFolderBreadcrumb(taxonomy, "f-payins")).toEqual(["Payins"])
+      expect(publicFolderBreadcrumb(taxonomy, "f-docs")).toEqual([])
+    })
+
+    it("ends the path at a folder the portal does not serve", () => {
+      const withoutParent = {
+        ...taxonomy,
+        allFolders: taxonomy.allFolders.filter((folder) => folder.id !== "f-payins"),
+      }
+      expect(publicFolderBreadcrumb(withoutParent, "f-subs")).toEqual(["subscriptions"])
+      expect(publicFolderBreadcrumb(taxonomy, "f-unknown")).toEqual([])
+    })
+
+    it("does not loop on a cyclic chain", () => {
+      const cyclic = {
+        ...taxonomy,
+        promotedRootIds: [],
+        allFolders: [
+          folderSummary({ ...FOLDERS[1], parent_folder_id: "f-subs" }),
+          folderSummary(FOLDERS[2]),
+        ],
+      }
+      expect(publicFolderBreadcrumb(cyclic, "f-subs")).toEqual(["Payins", "subscriptions"])
+    })
+  })
+
+  describe("searchPublic", () => {
+    beforeEach(() => {
+      hoisted.createAdminClient.mockReset()
+    })
+
+    function adminWithFolders(folderStats: { data: unknown; error: unknown }) {
+      const docsQuery = publicDocsQuery([
+        { id: "doc-payins", title: "Quick Start", source: null, document_type: "page", folder_id: "f-payins" },
+        { id: "doc-subs", title: "Quick Start", source: null, document_type: "page", folder_id: "f-subs" },
+        { id: "doc-root", title: "Quick Start", source: null, document_type: "page", folder_id: null },
+      ])
+      // Nothing in this workspace is hidden by the repository: both of the
+      // taxonomy's hidden-content probes come back empty.
+      const nothingHidden = { ...thenableQuery({ data: [], error: null }), not: vi.fn() }
+      nothingHidden.not.mockReturnValue(nothingHidden)
+      nothingHidden.select.mockReturnValue(nothingHidden)
+      nothingHidden.eq.mockReturnValue(nothingHidden)
+      nothingHidden.is.mockReturnValue(nothingHidden)
+      nothingHidden.in.mockReturnValue(nothingHidden)
+      const from = vi.fn((table: string) => {
+        if (table === "folders") {
+          return {
+            select: (columns: string) =>
+              columns === "id"
+                ? nothingHidden
+                : thenableQuery({
+                    data: FOLDERS.map((row) => ({ ...row, visibility: "workspace" })),
+                    error: null,
+                  }),
+          }
+        }
+        if (table === "folder_stats") {
+          return thenableQuery(folderStats)
+        }
+        if (table === "documents") {
+          return {
+            select: (columns: string) =>
+              columns === "folder_id" ? nothingHidden : docsQuery.select(),
+          }
+        }
+        throw new Error(`Unexpected table ${table}`)
+      })
+      hoisted.createAdminClient.mockReturnValue({
+        rpc: vi.fn(async () => ({ data: [], error: null })),
+        from,
+      })
+      return from
+    }
+
+    it("tells same-titled hits apart by folder path", async () => {
+      adminWithFolders({
+        data: FOLDERS.map((row) => ({
+          ...row,
+          folder_id: row.id,
+          kind: "user",
+          visibility: "workspace",
+          document_count: 1,
+          updated_at: "2026-12-01T00:00:00Z",
+        })),
+        error: null,
+      })
+
+      const hits = await searchPublic("ws-1", "quick start")
+
+      expect(
+        Object.fromEntries(hits.map((hit) => [hit.id, hit.breadcrumb])),
+      ).toEqual({
+        "doc-payins": ["Payins"],
+        "doc-subs": ["Payins", "subscriptions"],
+        // Root-level document: no breadcrumb key.
+        "doc-root": undefined,
+      })
+      expect(hits.find((hit) => hit.id === "doc-root")).not.toHaveProperty("breadcrumb")
+    })
+
+    it("still returns the hits when the folder lookup fails", async () => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+      adminWithFolders({ data: null, error: { message: "boom" } })
+
+      const hits = await searchPublic("ws-1", "quick start")
+
+      expect(hits.map((hit) => hit.id).sort()).toEqual(["doc-payins", "doc-root", "doc-subs"])
+      expect(hits.every((hit) => hit.breadcrumb === undefined)).toBe(true)
+      errorSpy.mockRestore()
+    })
   })
 })

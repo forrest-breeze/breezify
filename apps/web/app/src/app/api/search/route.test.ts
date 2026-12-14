@@ -10,6 +10,8 @@
  *   - Embedding failure: knowledge = [], settings keyword-only (graceful
  *     degradation rather than 500 — settings often catches the user's intent
  *     even when Gemini is down).
+ *   - Knowledge hits carry `breadcrumb` (folder path, top-level first) when
+ *     the document lives in a folder; a failed lookup just omits it.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -22,12 +24,26 @@ const {
   mockIsWorkspaceOnPaidTier,
   mockFrom,
   titleQuery,
+  folderLookup,
 } =
   vi.hoisted(() => ({
     mockFrom: vi.fn(),
     titleQuery: {
       result: { data: [] as unknown[], error: null as { message: string } | null },
       calls: [] as Array<[string, ...unknown[]]>,
+    },
+    // Backs the breadcrumb lookups: documents -> folder_id, then folders by id.
+    folderLookup: {
+      docs: [] as Array<{ id: string; folder_id: string | null }>,
+      folders: [] as Array<{
+        id: string
+        name: string
+        display_name: string | null
+        parent_folder_id: string | null
+      }>,
+      docsError: null as { message: string } | null,
+      foldersError: null as { message: string } | null,
+      folderQueries: 0,
     },
     mockGetUser: vi.fn(),
     mockRpc: vi.fn(),
@@ -68,18 +84,51 @@ beforeEach(() => {
   mockRpc.mockResolvedValue({ data: [], error: null })
   titleQuery.result = { data: [], error: null }
   titleQuery.calls = []
+  folderLookup.docs = []
+  folderLookup.folders = []
+  folderLookup.docsError = null
+  folderLookup.foldersError = null
+  folderLookup.folderQueries = 0
   mockFrom.mockReset()
   mockFrom.mockImplementation((table: string) => {
     titleQuery.calls.push(["from", table])
+    // `.in("id", [...])` marks a breadcrumb lookup; the title search never
+    // uses it.
+    let ids: string[] | null = null
+    const settle = (): { data: unknown; error: unknown } => {
+      if (table === "folders") {
+        folderLookup.folderQueries += 1
+        return folderLookup.foldersError
+          ? { data: null, error: folderLookup.foldersError }
+          : {
+              data: folderLookup.folders.filter((f) => ids?.includes(f.id)),
+              error: null,
+            }
+      }
+      if (ids) {
+        return folderLookup.docsError
+          ? { data: null, error: folderLookup.docsError }
+          : {
+              data: folderLookup.docs.filter((d) => ids?.includes(d.id)),
+              error: null,
+            }
+      }
+      return titleQuery.result
+    }
     const builder: Record<string, unknown> = {
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-        Promise.resolve(titleQuery.result).then(resolve, reject),
+        Promise.resolve(settle()).then(resolve, reject),
     }
     for (const method of ["select", "eq", "is", "ilike", "order", "limit"]) {
       builder[method] = (...args: unknown[]) => {
         titleQuery.calls.push([method, ...args])
         return builder
       }
+    }
+    builder.in = (column: string, values: string[]) => {
+      titleQuery.calls.push(["in", column, values])
+      ids = values
+      return builder
     }
     return builder
   })
@@ -370,4 +419,90 @@ describe("GET /api/search — combined knowledge + settings response", () => {
     const body = (await res.json()) as { knowledge: Array<{ id: string }> }
     expect(body.knowledge.map((k) => k.id)).toEqual(["doc-t", "doc-v", "doc-g"])
   })
+})
+
+// ---------------------------------------------------------------------------
+// Folder-path breadcrumbs on knowledge hits
+// ---------------------------------------------------------------------------
+
+describe("GET /api/search — knowledge breadcrumbs", () => {
+  type Hit = { id: string; title: string; breadcrumb?: string[] }
+
+  beforeEach(() => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: "u-1" } } })
+    vi.mocked(getActiveWorkspace).mockResolvedValue({
+      id: "m-1",
+      workspace_id: "w-1",
+      role: "admin",
+    })
+    mockIsWorkspaceOnPaidTier.mockResolvedValue(false)
+    titleQuery.result = {
+      data: [
+        { id: "doc-a", title: "Overview" },
+        { id: "doc-b", title: "Overview" },
+        { id: "doc-c", title: "Overview" },
+      ],
+      error: null,
+    }
+    folderLookup.docs = [
+      { id: "doc-a", folder_id: "f-payouts" },
+      { id: "doc-b", folder_id: "f-onboarding" },
+      { id: "doc-c", folder_id: null },
+    ]
+    folderLookup.folders = [
+      { id: "f-payments", name: "payments", display_name: "Payments", parent_folder_id: null },
+      { id: "f-payouts", name: "payouts", display_name: "Payouts", parent_folder_id: "f-payments" },
+      { id: "f-onboarding", name: "onboarding", display_name: null, parent_folder_id: null },
+    ]
+  })
+
+  async function search(): Promise<Hit[]> {
+    const res = await GET(makeEmptyRequest({ url: searchUrl({ q: "overview" }) }))
+    expect(res.status).toBe(200)
+    return ((await res.json()) as { knowledge: Hit[] }).knowledge
+  }
+
+  it("tells same-titled documents apart by their folder path", async () => {
+    const knowledge = await search()
+    expect(knowledge).toEqual([
+      { id: "doc-a", title: "Overview", breadcrumb: ["Payments", "Payouts"] },
+      // No display_name -> falls back to the folder name.
+      { id: "doc-b", title: "Overview", breadcrumb: ["onboarding"] },
+      // Workspace-level document -> no breadcrumb key at all.
+      { id: "doc-c", title: "Overview" },
+    ])
+    expect(titleQuery.calls).toContainEqual([
+      "in",
+      "id",
+      ["doc-a", "doc-b", "doc-c"],
+    ])
+    // One query per nesting level, batched across results — not per document.
+    expect(folderLookup.folderQueries).toBe(2)
+  })
+
+  it("stops the path at a folder the caller cannot read", async () => {
+    // RLS hides the restricted parent: it is simply absent from the result.
+    folderLookup.folders = folderLookup.folders.filter((f) => f.id !== "f-payments")
+    const knowledge = await search()
+    expect(knowledge[0].breadcrumb).toEqual(["Payouts"])
+  })
+
+  it("does not loop on a cyclic folder chain", async () => {
+    folderLookup.folders = [
+      { id: "f-payments", name: "payments", display_name: "Payments", parent_folder_id: "f-payouts" },
+      { id: "f-payouts", name: "payouts", display_name: "Payouts", parent_folder_id: "f-payments" },
+    ]
+    const knowledge = await search()
+    expect(knowledge[0].breadcrumb).toEqual(["Payments", "Payouts"])
+  })
+
+  it.each(["docsError", "foldersError"] as const)(
+    "still returns the hits, without breadcrumbs, when the lookup fails (%s)",
+    async (which) => {
+      folderLookup[which] = { message: "boom" }
+      const knowledge = await search()
+      expect(knowledge.map((k) => k.id)).toEqual(["doc-a", "doc-b", "doc-c"])
+      expect(knowledge.every((k) => k.breadcrumb === undefined)).toBe(true)
+    },
+  )
 })

@@ -261,6 +261,12 @@ export interface PublicSearchHit {
   title: string
   source: string | null
   snippet: string
+  /**
+   * Folder path as the portal's own breadcrumb shows it (top-level section
+   * first). Absent for root-level documents. Lets results that share a title
+   * be told apart.
+   */
+  breadcrumb?: string[]
 }
 
 export interface PublicDocumentLinks {
@@ -1914,7 +1920,9 @@ export async function searchPublic(
     }
   }
 
-  const candidates: Array<PublicSearchHit & { score: number; index: number }> = []
+  const candidates: Array<
+    PublicSearchHit & { score: number; index: number; folderId: string | null }
+  > = []
   const seen = new Set<string>()
   const push = (doc: PublicDocSummary, snippet: string, index: number, bonus = 0): void => {
     seen.add(doc.id)
@@ -1924,6 +1932,7 @@ export async function searchPublic(
       title: doc.title,
       source: doc.source,
       snippet,
+      folderId: doc.folder_id ?? null,
       score: searchRelevanceScore({ query: trimmed, title: doc.title, snippet }) + bonus,
       index,
     })
@@ -1942,10 +1951,53 @@ export async function searchPublic(
     if (!doc || !fuzzyTitleMatches(trimmed, doc.title)) return
     push(doc, "", rows.length + i, FUZZY_TITLE_BONUS)
   })
-  return candidates
+  const top = candidates
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, limit)
-    .map(({ score: _score, index: _index, ...hit }) => hit)
+
+  // Folder paths come from the same (cached) taxonomy the doc page's
+  // breadcrumb uses, so only folders the portal itself shows can appear.
+  // Root-level hits need no lookup, and a failed one only costs the path.
+  let taxonomy: PublicTaxonomy | null = null
+  if (top.some((hit) => hit.folderId)) {
+    try {
+      taxonomy = await getPublicTaxonomy(workspaceId, scope)
+    } catch (err) {
+      console.error("[public-kb] search breadcrumb lookup failed:", err)
+    }
+  }
+
+  return top.map(({ score: _score, index: _index, folderId, ...hit }) => {
+    const breadcrumb = taxonomy && folderId ? publicFolderBreadcrumb(taxonomy, folderId) : []
+    return breadcrumb.length > 0 ? { ...hit, breadcrumb } : hit
+  })
+}
+
+/**
+ * Folder path for a document, top-level section first, matching the portal
+ * doc page's breadcrumb: structural wrapper roots (promoted in favor of their
+ * children) are left out, and the path ends at the first folder the portal
+ * does not serve.
+ */
+export function publicFolderBreadcrumb(
+  taxonomy: PublicTaxonomy,
+  folderId: string,
+): string[] {
+  const hidden = new Set(taxonomy.promotedRootIds ?? [])
+  const byId = new Map(
+    (taxonomy.allFolders ?? taxonomy.rootFolders).map((folder) => [folder.id, folder]),
+  )
+  const trail: string[] = []
+  const visited = new Set<string>()
+  let cursor: string | null = folderId
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor)
+    const folder = byId.get(cursor)
+    if (!folder) break
+    if (!hidden.has(folder.id)) trail.unshift(folder.display_name)
+    cursor = folder.parent_folder_id
+  }
+  return trail
 }
 
 // Words too generic to retrieve on when a natural-language question has to be

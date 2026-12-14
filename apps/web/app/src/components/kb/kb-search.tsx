@@ -92,6 +92,11 @@ function ResultRow({ hit }: { hit: KnowledgeSearchHit }): React.ReactElement {
             {preview}
           </p>
         )}
+        {hit.breadcrumb && hit.breadcrumb.length > 0 && (
+          <p className="mt-1 truncate pl-[23px] text-[11px] text-muted-foreground/70">
+            {hit.breadcrumb.join(" › ")}
+          </p>
+        )}
       </HoverPrefetchLink>
     </li>
   )

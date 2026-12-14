@@ -59,4 +59,43 @@ describe("PortalSearch", () => {
     expect(portalRoot).not.toBeNull()
     expect(dialog.closest("[data-portal-root]")).toBe(portalRoot)
   })
+
+  it("shows each result's folder path so same-titled docs can be told apart", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        hits: [
+          { id: "d1", slug: "d1", title: "Quick Start", source: null, snippet: "", breadcrumb: ["Payins"] },
+          { id: "d2", slug: "d2", title: "Quick Start", source: null, snippet: "", breadcrumb: ["Payins", "Subscriptions"] },
+          { id: "d3", slug: "d3", title: "Quick Start", source: null, snippet: "" },
+        ],
+      }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    render(
+      <div data-portal-root>
+        <PortalSearch slug="acme" askAiEnabled={false} variant="block" />
+      </div>,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Search the documentation" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Search the documentation" }), {
+      target: { value: "quick start" },
+    })
+
+    expect(await screen.findByText("Payins › Subscriptions")).toBeTruthy()
+    expect(screen.getByText("Payins")).toBeTruthy()
+    expect(screen.getAllByText("Quick Start")).toHaveLength(3)
+
+    // Exactly one row is highlighted, tinted with the portal accent; hovering
+    // another row moves the highlight instead of adding a second one.
+    const rows = screen.getAllByText("Quick Start").map((el) => el.closest("button")!)
+    const highlighted = (): number[] =>
+      rows.flatMap((row, i) => (row.className.includes("--portal-accent") ? [i] : []))
+    expect(highlighted()).toEqual([0])
+    fireEvent.mouseEnter(rows[2])
+    expect(highlighted()).toEqual([2])
+    expect(rows.some((row) => row.className.includes("bg-muted"))).toBe(false)
+    vi.unstubAllGlobals()
+  })
 })

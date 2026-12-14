@@ -26,6 +26,8 @@ const querySchema = z.object({
 //     lookup fails) + keyword grep over content.
 //   - free knowledge: + keyword grep over content, with no embedding
 //     generation.
+//   - every knowledge hit carries `breadcrumb` (its folder path) when the
+//     document lives in a folder.
 //   - settings: in-process hybrid (keyword + cosine) over SETTINGS_CATALOG,
 //     reusing the query embedding already generated for pgvector.
 //
@@ -46,7 +48,23 @@ export interface KnowledgeResult {
   author?: string | null;
   updated_at?: string;
   similarity?: number;
+  /**
+   * Folder path from the top-level folder down to the one the document lives
+   * in. Omitted for workspace-level documents. Lets the UI tell apart
+   * documents that share a title.
+   */
+  breadcrumb?: string[];
 }
+
+interface FolderRow {
+  id: string;
+  name: string;
+  display_name: string | null;
+  parent_folder_id: string | null;
+}
+
+/** Mirrors the nesting cap enforced by the check_folder_parent trigger. */
+const MAX_FOLDER_DEPTH = 64;
 
 interface GrepDocumentRow {
   document_id: string;
@@ -131,7 +149,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       }
     }
     const [titles, grep] = await Promise.all([titlePromise, grepPromise]);
-    knowledge = mergeKnowledge([titles, vector, grep], limit);
+    knowledge = await attachBreadcrumbs(
+      supabase,
+      workspace.workspace_id,
+      mergeKnowledge([titles, vector, grep], limit),
+    );
   }
 
   // 3) Settings — always computed. Hybrid scoring uses the query embedding
@@ -232,4 +254,75 @@ function mergeKnowledge(
     }
   }
   return out;
+}
+
+/**
+ * Add each result's folder path. The three knowledge sources return different
+ * columns, so the owning folder is looked up once for the merged list, then
+ * the folder chain is walked one level per query (batched across results).
+ *
+ * Uses the caller's RLS-scoped client: a folder the caller can't read is
+ * simply missing, which ends that path there instead of leaking its name.
+ * Any failure degrades to results without a breadcrumb.
+ */
+async function attachBreadcrumbs(
+  supabase: ServerSupabase,
+  workspaceId: string,
+  results: KnowledgeResult[],
+): Promise<KnowledgeResult[]> {
+  if (results.length === 0) return results;
+
+  const { data: docRows, error: docError } = await supabase
+    .from("documents")
+    .select("id, folder_id")
+    .eq("workspace_id", workspaceId)
+    .in(
+      "id",
+      results.map((r) => r.id),
+    );
+  if (docError) {
+    console.error("[Breezify] Search folder lookup failed:", docError.message);
+    return results;
+  }
+
+  const folderByDoc = new Map<string, string>();
+  for (const row of (docRows ?? []) as Array<{ id: string; folder_id: string | null }>) {
+    if (row.folder_id) folderByDoc.set(row.id, row.folder_id);
+  }
+
+  const folders = new Map<string, FolderRow>();
+  let pending = new Set(folderByDoc.values());
+  for (let depth = 0; pending.size > 0 && depth < MAX_FOLDER_DEPTH; depth += 1) {
+    const { data, error } = await supabase
+      .from("folders")
+      .select("id, name, display_name, parent_folder_id")
+      .eq("workspace_id", workspaceId)
+      .in("id", Array.from(pending));
+    if (error) {
+      console.error("[Breezify] Search folder path lookup failed:", error.message);
+      return results;
+    }
+    const next = new Set<string>();
+    for (const row of (data ?? []) as FolderRow[]) {
+      folders.set(row.id, row);
+      if (row.parent_folder_id && !folders.has(row.parent_folder_id)) {
+        next.add(row.parent_folder_id);
+      }
+    }
+    pending = next;
+  }
+
+  return results.map((result) => {
+    const breadcrumb: string[] = [];
+    const visited = new Set<string>();
+    let cursor = folderByDoc.get(result.id) ?? null;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const folder = folders.get(cursor);
+      if (!folder) break;
+      breadcrumb.unshift(folder.display_name || folder.name);
+      cursor = folder.parent_folder_id;
+    }
+    return breadcrumb.length > 0 ? { ...result, breadcrumb } : result;
+  });
 }

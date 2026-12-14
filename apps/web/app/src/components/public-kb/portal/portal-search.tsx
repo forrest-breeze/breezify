@@ -42,6 +42,12 @@ interface PortalSearchProps {
 
 type PortalSearchMode = "dropdown" | "modal"
 
+// Selected-row tint: the portal accent, with a fallback so the popout still
+// highlights if it ever renders outside a themed portal root. Kept as one
+// literal so Tailwind's source scan picks the class up.
+const ACTIVE_ROW_CLASS =
+  "bg-[color-mix(in_srgb,var(--portal-accent,var(--primary))_10%,transparent)]"
+
 // The placeholder isn't editable: it follows whether Ask AI is live on the
 // portal, so the bar never promises an AI answer the portal can't give.
 function searchPlaceholder(askAiEnabled: boolean): string {
@@ -317,10 +323,13 @@ function PortalSearchPopout({
 
   const showEmpty = hasQuery && !loading && hits.length === 0
 
+  // The selected row is tinted with the portal's accent, like the sidebar's
+  // current page. Hovering a row selects it (onMouseEnter), so there is no
+  // separate hover color: exactly one row is ever highlighted.
   const rowClass = (i: number): string =>
     cn(
       "flex w-full items-start gap-3 rounded-lg px-2 py-2 text-left transition-colors",
-      i === activeIndex ? "bg-muted" : "hover:bg-muted",
+      i === activeIndex && ACTIVE_ROW_CLASS,
     )
 
   const isModal = mode === "modal"
@@ -425,6 +434,11 @@ function PortalSearchPopout({
                     <span className="block truncate text-sm font-medium text-foreground">
                       {hit.title || "Untitled"}
                     </span>
+                    {hit.breadcrumb && hit.breadcrumb.length > 0 && (
+                      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground/80">
+                        {hit.breadcrumb.join(" › ")}
+                      </span>
+                    )}
                     {hit.snippet && (
                       <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">
                         {hit.snippet}
@@ -446,19 +460,19 @@ function PortalSearchPopout({
                 onMouseEnter={() => setActiveIndex(askIndex)}
                 className={cn(
                   "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors",
-                  activeIndex === askIndex ? "bg-primary/10" : "hover:bg-primary/5",
+                  activeIndex === askIndex && ACTIVE_ROW_CLASS,
                 )}
               >
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10">
-                  <SparkGlyph className="size-3.5 text-primary" aria-hidden="true" />
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--portal-accent,var(--primary))_12%,transparent)]">
+                  <SparkGlyph className="size-3.5 text-[var(--portal-accent,var(--primary))]" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium text-primary">Ask AI</span>
+                  <span className="block text-sm font-medium text-[var(--portal-accent,var(--primary))]">Ask AI</span>
                   <span className="block truncate text-xs text-muted-foreground">
                     “{trimmed}”
                   </span>
                 </span>
-                <ArrowRight className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <ArrowRight className="size-3.5 shrink-0 text-[var(--portal-accent,var(--primary))]" aria-hidden="true" />
               </button>
             </div>
           )}

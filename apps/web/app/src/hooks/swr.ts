@@ -581,6 +581,8 @@ export interface KnowledgeSearchHit {
   author?: string | null
   updated_at?: string
   similarity?: number
+  /** Folder path, top-level first. Absent for workspace-level documents. */
+  breadcrumb?: string[]
 }
 
 interface KnowledgeSearchResponse {

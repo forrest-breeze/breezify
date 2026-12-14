@@ -35,6 +35,8 @@ interface KnowledgeResult {
   title: string
   similarity?: number | null
   content?: string
+  /** Folder path, top-level first. Absent for workspace-level documents. */
+  breadcrumb?: string[]
 }
 
 interface SettingsRow {
@@ -507,6 +509,11 @@ export function CommandPalette(): React.JSX.Element {
                         {r.content && (
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
                             {truncate(r.content, 100)}
+                          </p>
+                        )}
+                        {r.breadcrumb && r.breadcrumb.length > 0 && (
+                          <p className="mt-0.5 truncate text-[10px] text-muted-foreground/70">
+                            {r.breadcrumb.join(" › ")}
                           </p>
                         )}
                       </div>
