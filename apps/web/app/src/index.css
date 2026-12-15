@@ -398,10 +398,22 @@ html:has([data-portal-root])[data-scrolling]::-webkit-scrollbar-thumb,
       delayed-reveal 150ms ease-out 200ms both,
       skeleton-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 350ms infinite;
   }
+  /*
+   * A skeleton that was in the server HTML takes over from the route loading
+   * fallback, which already showed the same placeholders. Restarting the
+   * reveal delay there would blink them out and fade them back in, so these
+   * skip it and pulse straight away.
+   */
+  .skeleton-continued .skeleton-pulse {
+    animation: skeleton-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
     .delayed-reveal,
     .skeleton-pulse {
       animation: delayed-reveal 1ms linear 200ms both;
+    }
+    .skeleton-continued .skeleton-pulse {
+      animation: none;
     }
   }
   @keyframes delayed-reveal {

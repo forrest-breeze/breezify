@@ -2,7 +2,7 @@
 
 import DocumentLoading from "@/app/(app)/knowledge/[id]/loading"
 import { useDocuments } from "@/hooks/swr"
-import { useHasHydrated } from "@/hooks/use-has-hydrated"
+import { useHasHydrated, useWasServerRendered } from "@/hooks/use-has-hydrated"
 
 /**
  * What bare /editor shows. The document tree opens its first document as soon
@@ -14,6 +14,7 @@ export function EditorStartState(): React.ReactElement {
   // localStorage on the client only, so branching on it earlier would not
   // match the server HTML.
   const hasHydrated = useHasHydrated()
+  const serverRendered = useWasServerRendered()
   const { data } = useDocuments()
 
   if (hasHydrated && data?.length === 0) {
@@ -26,5 +27,10 @@ export function EditorStartState(): React.ReactElement {
     )
   }
 
-  return <DocumentLoading />
+  // `contents` keeps the wrapper out of the layout.
+  return (
+    <div className={serverRendered ? "skeleton-continued contents" : "contents"}>
+      <DocumentLoading />
+    </div>
+  )
 }

@@ -1,9 +1,19 @@
+import { AppRouteLoading } from "@/components/app/app-route-loading";
 import { Skeleton } from "@/components/ui/skeleton";
 
 // Immediate fallback for navigation between top-level app sections. It renders
 // inside the persistent sidebar shell, so clicks always get visual feedback
-// while the destination route streams in.
+// while the destination route streams in. Preview and Editor get their own
+// skeletons (see AppRouteLoading); every other section gets the generic one.
 export default function AppLoading(): React.ReactElement {
+  return (
+    <AppRouteLoading>
+      <AppSectionSkeleton />
+    </AppRouteLoading>
+  );
+}
+
+function AppSectionSkeleton(): React.ReactElement {
   return (
     <div
       aria-label="Loading page"

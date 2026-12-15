@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react"
+import { useState, useSyncExternalStore } from "react"
 
 function subscribeToHydrationStore(): () => void {
   return () => undefined
@@ -31,4 +31,19 @@ export function useHasHydrated(): boolean {
     getHydratedSnapshot,
     getServerHydrationSnapshot,
   )
+}
+
+/**
+ * Whether this component instance came from the server HTML (it mounted by
+ * hydrating) rather than from a later client render. Fixed for the life of the
+ * instance, so it is safe to branch a class name on.
+ *
+ * A server-rendered skeleton follows the route loading fallback on screen; one
+ * mounted on the client may be the first thing shown. See `.skeleton-continued`
+ * in index.css.
+ */
+export function useWasServerRendered(): boolean {
+  const hasHydrated = useHasHydrated()
+  const [serverRendered] = useState(() => !hasHydrated)
+  return serverRendered
 }

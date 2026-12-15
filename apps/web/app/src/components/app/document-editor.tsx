@@ -8,7 +8,7 @@ import {
   useGitHubDocumentState,
   useWorkspace,
 } from "@/hooks/swr"
-import { useHasHydrated } from "@/hooks/use-has-hydrated"
+import { useHasHydrated, useWasServerRendered } from "@/hooks/use-has-hydrated"
 import { cn } from "@/lib/utils"
 import {
   Loader2,
@@ -219,6 +219,7 @@ interface DocumentEditorProps {
 export function DocumentEditor({ documentId }: DocumentEditorProps): React.ReactElement {
   const documentKey = `/api/documents/${documentId}`
   const hasHydrated = useHasHydrated()
+  const serverRendered = useWasServerRendered()
   const { cache, mutate: globalMutate } = useSWRConfig()
   const cachedDoc = cache.get(documentKey)?.data as
     | { __optimistic?: boolean }
@@ -1115,7 +1116,12 @@ export function DocumentEditor({ documentId }: DocumentEditorProps): React.React
       (isGitHubDocument && githubStateLoading && !githubStateError)
     ) {
       return (
-        <div className="flex h-full flex-col">
+        <div
+          className={cn(
+            "flex h-full flex-col",
+            serverRendered && "skeleton-continued",
+          )}
+        >
           <TabTitle title="Knowledge" />
           <div className="shrink-0 border-b border-border bg-background/95">
             <div className="flex items-center justify-between gap-3 px-6 py-3">

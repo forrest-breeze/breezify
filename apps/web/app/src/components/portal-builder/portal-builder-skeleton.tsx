@@ -55,6 +55,29 @@ export function PortalRailPanelSkeleton(): React.ReactElement {
   )
 }
 
+/**
+ * The builder skeleton at the size Preview (/knowledge) gives the builder.
+ * Shared by the route loading fallback and KnowledgeShell so the two are the
+ * same markup and the hand-off between them does not shift.
+ */
+export function KnowledgeBuilderSkeleton({
+  continued = false,
+}: {
+  /** Takes over from the same skeleton already on screen: skip the reveal delay. */
+  continued?: boolean
+}): React.ReactElement {
+  return (
+    <div
+      className={cn(
+        "h-[calc(100svh-3.5rem)] lg:h-screen lg:min-h-screen",
+        continued && "skeleton-continued",
+      )}
+    >
+      <PortalBuilderSkeleton />
+    </div>
+  )
+}
+
 export function PortalBuilderSkeleton(): React.ReactElement {
   return (
     <div className="flex h-full min-h-0 flex-col lg:flex-row" aria-busy="true">
